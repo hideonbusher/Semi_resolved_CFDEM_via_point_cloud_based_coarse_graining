@@ -104,7 +104,8 @@ void denseCG::setScalarAverage
             if (cellI >= 0)
             {
                 valueScal = value[index][0];
-                weightP = weight[index][0];
+                // A remote cloud has no centre weight in slot zero.
+                weightP = weight[index][subCell];
 
                 // first entry in this cell
                 if(weightField[cellI] == 0)

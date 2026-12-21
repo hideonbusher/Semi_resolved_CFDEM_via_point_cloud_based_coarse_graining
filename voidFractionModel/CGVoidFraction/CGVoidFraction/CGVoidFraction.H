@@ -39,6 +39,7 @@ SourceFiles
 #ifndef CGVoidFraction_H
 #define CGVoidFraction_H
 #include "voidFractionModel.H"
+#include "DynamicList.H"
 #include "vectorField.H" // 用于处理 vectorField 类型
 #include "word.H"
 #include "fvMesh.H"
@@ -46,7 +47,6 @@ SourceFiles
 
 namespace Foam
 {
-const int numberOfMarkerPoints = 313;
 
 /*---------------------------------------------------------------------------*\
                            Class noDrag Declaration
@@ -58,6 +58,7 @@ class CGVoidFraction
 {
 
 private:
+        static const int numberOfMarkerPoints = 313;
         dictionary propsDict_;
 
         const fvMesh& mesh_;
@@ -90,7 +91,21 @@ private:
             return 4.188790205*radius*radius*radius*scaleVol; //4/3*pi=4.188790205
         };
 
-        vector offsets[numberOfMarkerPoints];
+        // Indices shared by more than one rank, in DEM order on every rank.
+        mutable DynamicList<label> sharedParticles_;
+
+        void mapCloud
+        (
+            const vector* offsets,
+            const label* shell,
+            const scalar* weights,
+            double** particleWeights,
+            double** particleVolumes,
+            double** particleV
+        ) const;
+
+        // Retry a failed seeded search before treating a point as non-local.
+        label findCellWithFallback(vector& position, label seedCellID) const;
 
         const scalar meshx_; const scalar meshy_; const scalar meshz_; const scalar decx_; const scalar decy_; const scalar decz_;
 		label calculateLocalGridID(
@@ -122,6 +137,8 @@ public:
         void setvoidFraction(double** const& ,double**&, double**&, double**&, double**&) const;
 
         virtual double particleRadius(label) const;
+
+        const labelUList& sharedParticles() const { return sharedParticles_; }
 		
 };
 
