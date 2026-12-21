@@ -21,31 +21,34 @@ private:
     const volVectorField& U_;
     const volScalarField& alpha_;
     const Kernel kernel_;
+    const CGVoidFraction* mapping_;
     const labelUList& shared_;
     // Six scalars per shared particle: weighted U (3), weight, alpha*V*w, V*w.
     scalarList moments_;
     scalarList forces_;
 
-    void accumulate(const label p, scalar* sums) const
+    void accumulate(const label p, scalar* sums, scalar ds) const
     {
-        scalar ds = 2*cloud_.radius(p);
-        if (kernel_ == cellDistance12D) model_.forceSubM(0).scaleDia(ds, p);
         const scalarField& volumes = cloud_.mesh().V();
         for (label j = 0; j < cloud_.cellsPerParticle()[p][0]; ++j)
         {
             const label cell = cloud_.cellIDs()[p][j];
             if (cell < 0) continue;
             scalar w = cloud_.particleWeights()[p][j];
-            scalar velocityWeight = w;
             if (kernel_ == cellDistance12D)
             {
-                const vector dr = cloud_.mesh().C()[cell] - cloud_.position(p);
-                w = Foam::exp(-magSqr(dr)/(8*ds*ds));
-                velocityWeight = w*alpha_[cell];
+                const scalar distance = mag(cloud_.mesh().C()[cell] - cloud_.position(p));
+                w = Foam::exp(-distance*distance/(8*ds*ds));
+                for (direction d = 0; d < 3; ++d)
+                    sums[d] += w*U_[cell][d]*alpha_[cell];
+                sums[3] += w*alpha_[cell];
             }
-            for (direction d = 0; d < 3; ++d)
-                sums[d] += U_[cell][d]*velocityWeight;
-            sums[3] += velocityWeight;
+            else
+            {
+                for (direction d = 0; d < 3; ++d)
+                    sums[d] += U_[cell][d]*w;
+                sums[3] += w;
+            }
             sums[4] += alpha_[cell]*w*volumes[cell];
             sums[5] += w*volumes[cell];
         }
@@ -101,12 +104,8 @@ public:
         U_(U),
         alpha_(alpha),
         kernel_(kernel),
-        shared_
-        (
-            isA<CGVoidFraction>(cloud.voidFractionM())
-          ? refCast<const CGVoidFraction>(cloud.voidFractionM()).sharedParticles()
-          : labelUList::null()
-        ),
+        mapping_(CGVoidFraction::unstructuredModel(cloud.voidFractionM())),
+        shared_(mapping_ ? mapping_->sharedParticles() : labelUList::null()),
         moments_(6*shared_.size(), 0.0),
         forces_(6*shared_.size(), 0.0)
     {
@@ -114,7 +113,9 @@ public:
         forAll(shared_, i)
         {
             const label p = shared_[i];
-            accumulate(p, &moments_[6*i]);
+            scalar ds = 2*cloud_.radius(p);
+            if (kernel_ == cellDistance12D) model_.forceSubM(0).scaleDia(ds, p);
+            accumulate(p, &moments_[6*i], ds);
             if (cloud_.cellIDs()[p][0] < 0) continue;
             // Exclude contributions from any preceding force models.
             for (direction d = 0; d < 3; ++d)
@@ -126,13 +127,15 @@ public:
         sumAll(moments_);
     }
 
-    void interpolate(const label p, vector& velocity, scalar& porosity) const
+    bool unstructured() const { return mapping_ != nullptr; }
+
+    void interpolate(const label p, vector& velocity, scalar& porosity, scalar ds) const
     {
         scalar local[6] = {};
-        const label i = findSortedIndex(shared_, p);
+        const label i = shared_.empty() ? -1 : findSortedIndex(shared_, p);
         const scalar* sums = local;
         if (i >= 0) sums = &moments_[6*i];
-        else accumulate(p, local);
+        else accumulate(p, local, ds);
         if (sums[3] <= 0 || sums[5] <= 0)
         {
             FatalErrorInFunction << "Empty CG support for particle " << p

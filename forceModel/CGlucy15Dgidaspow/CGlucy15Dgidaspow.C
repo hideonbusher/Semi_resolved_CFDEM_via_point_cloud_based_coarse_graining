@@ -186,8 +186,11 @@ void CGlucy15Dgidaspow::setForce() const
             nuf = nufField[cellI];
             position = particleCloud_.position(index);
             voidfraction = voidfractionInterpolator_().interpolate(position, cellI);
-            exchange.interpolate(index, Ufluid, voidfractionn);
-            Ur = Ufluid - Us;
+            vector interpolatedU;
+            exchange.interpolate(index, interpolatedU, voidfractionn, ds);
+            Ur = interpolatedU - Us;
+            // Legacy coupling uses the interpolated velocity only for slip.
+            if (exchange.unstructured()) Ufluid = interpolatedU;
             if (voidfractionn < 0.05) voidfractionn = 0.05;
             if (voidfractionn > 1) voidfractionn = 1;
 

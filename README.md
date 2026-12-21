@@ -30,13 +30,25 @@ CGProps
 {
     alphaMin 0.1;
     TopologyAccel false;
+    unstructured true;
 }
 ```
 
-Only the Cartesian lookup (`TopologyAccel true`) needs the grid and
-decomposition counts. With mesh search, an unsuccessful neighbour walk is
-retried without a seed. A marker moves towards the particle centre in
-half-radius steps only if no rank can locate it at its original position.
+`unstructured` defaults to `false`. Leaving it out keeps the original
+mapping, averaging and drag transfer. The mesh type is not detected
+automatically. Both switches belong in `CGProps`.
+
+| `unstructured` | `TopologyAccel` | Cell lookup |
+| --- | --- | --- |
+| `false` | `false` | Original OpenFOAM neighbour search |
+| `false` | `true` | Cartesian indexing, requires grid and decomposition counts |
+| `true` | `false` | Neighbour search with fallback and shared cloud handling |
+| `true` | `true` | Invalid combination, rejected at startup |
+
+With `unstructured true`, a failed neighbour search is retried without a
+starting cell so the engine can use its search tree. A marker moves towards
+the particle centre in half-radius steps only if no rank can locate it at
+its original position.
 It retains its original weight. When the cloud spans a processor patch, all
 supporting ranks contribute to interpolation and receive their share of the
 fluid reaction. Only the centre owner returns nonzero drag to DEM.

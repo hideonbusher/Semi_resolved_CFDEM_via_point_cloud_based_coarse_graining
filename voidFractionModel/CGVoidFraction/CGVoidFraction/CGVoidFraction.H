@@ -75,7 +75,8 @@ private:
         Switch periodicx_;
 		Switch periodicy_;
 		Switch periodicz_;
-		Switch TopologyAccel_;
+        const Switch TopologyAccel_;
+        const Switch unstructured_;
         const scalar alphaMin_;          // min value of voidFraction
 
 	    mutable bool alphaLimited_;
@@ -137,6 +138,13 @@ public:
         void setvoidFraction(double** const& ,double**&, double**&, double**&, double**&) const;
 
         virtual double particleRadius(label) const;
+
+        // The drag and averaging models follow the same CGProps switch.
+        static const CGVoidFraction* unstructuredModel(const voidFractionModel& model)
+        {
+            const CGVoidFraction* cg = dynamic_cast<const CGVoidFraction*>(&model);
+            return cg && cg->unstructured_ ? cg : nullptr;
+        }
 
         const labelUList& sharedParticles() const { return sharedParticles_; }
 		

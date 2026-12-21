@@ -33,7 +33,7 @@ Description
 
 #include "denseCG.H"
 #include "addToRunTimeSelectionTable.H"
-#include "voidFractionModel.H"
+#include "CGVoidFraction.H"
 
 //#include "mpi.h"
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
@@ -86,6 +86,8 @@ void denseCG::setScalarAverage
 ) const
 {
     label cellI;
+    const bool unstructured =
+        CGVoidFraction::unstructuredModel(particleCloud_.voidFractionM()) != nullptr;
     scalar valueScal;
     scalar weightP;
 
@@ -105,7 +107,7 @@ void denseCG::setScalarAverage
             {
                 valueScal = value[index][0];
                 // A remote cloud has no centre weight in slot zero.
-                weightP = weight[index][subCell];
+                weightP = weight[index][unstructured ? subCell : 0];
 
                 // first entry in this cell
                 if(weightField[cellI] == 0)

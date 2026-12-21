@@ -5,6 +5,20 @@ and VTK. Run `reconstructPar` first and create an empty `.foam` file in each
 CFD case directory. Time zero is skipped. Use enough write precision to
 resolve small differences from a void fraction of one.
 
+For the volume and drag checks, set `unstructured true;` and
+`TopologyAccel false;` in `CGProps`, with `treeSearch true;` in
+`engineProps`. The grid and decomposition counts can be omitted.
+
+## Backward compatibility
+
+Run a short settling case with the original library. Repeat with the new
+library, first omitting `unstructured`, then setting it to `false`. Keep
+the mesh, MPI split, solver settings and output precision identical.
+Compare reconstructed `voidfraction`, `Us`, `Ksl`, `U`, `p`, `phi` and
+`rho` at each saved time. Repeat on a uniform Cartesian grid with
+`TopologyAccel true;` and matching grid and decomposition counts.
+Setting both switches to `true` should fail at startup even without counts.
+
 ## Volume
 
 Use a closed tank with a fixed amount of solids. Keep particle centres inside

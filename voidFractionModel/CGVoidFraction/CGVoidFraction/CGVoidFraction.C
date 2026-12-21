@@ -75,18 +75,26 @@ CGVoidFraction::CGVoidFraction
     periodicy_(propsDict_.lookupOrDefault<Switch>("periodicy", false)),
     periodicz_(propsDict_.lookupOrDefault<Switch>("periodicz", false)),
     TopologyAccel_(propsDict_.lookupOrDefault<Switch>("TopologyAccel", false)),
+    unstructured_(propsDict_.lookupOrDefault<Switch>("unstructured", false)),
     alphaMin_(readScalar(propsDict_.lookup("alphaMin"))),
     alphaLimited_(0),
     tooMuch_(0.0),
     interpolation_(false),
     cfdemUseOnly_(false),
-    meshx_(TopologyAccel_ ? readScalar(propsDict_.lookup("meshx")) : 1),
-    meshy_(TopologyAccel_ ? readScalar(propsDict_.lookup("meshy")) : 1),
-    meshz_(TopologyAccel_ ? readScalar(propsDict_.lookup("meshz")) : 1),
-    decx_(TopologyAccel_ ? readScalar(propsDict_.lookup("decx")) : 1),
-    decy_(TopologyAccel_ ? readScalar(propsDict_.lookup("decy")) : 1),
-    decz_(TopologyAccel_ ? readScalar(propsDict_.lookup("decz")) : 1)
+    meshx_(TopologyAccel_ && !unstructured_ ? readScalar(propsDict_.lookup("meshx")) : 1),
+    meshy_(TopologyAccel_ && !unstructured_ ? readScalar(propsDict_.lookup("meshy")) : 1),
+    meshz_(TopologyAccel_ && !unstructured_ ? readScalar(propsDict_.lookup("meshz")) : 1),
+    decx_(TopologyAccel_ && !unstructured_ ? readScalar(propsDict_.lookup("decx")) : 1),
+    decy_(TopologyAccel_ && !unstructured_ ? readScalar(propsDict_.lookup("decy")) : 1),
+    decz_(TopologyAccel_ && !unstructured_ ? readScalar(propsDict_.lookup("decz")) : 1)
 {
+    if (unstructured_ && TopologyAccel_)
+    {
+        FatalErrorInFunction
+            << "CGProps: unstructured and TopologyAccel cannot both be true. "
+            << "Disable TopologyAccel to use unstructured mapping."
+            << exit(FatalError);
+    }
     maxCellsPerParticle_ = numberOfMarkerPoints;
     //particleCloud_.setMaxCellsPerParticle(29);
 
@@ -236,6 +244,21 @@ void CGVoidFraction::mapCloud
     const bool periodic[] = {periodicx_, periodicy_, periodicz_};
     const bool wrap = periodic[0] || periodic[1] || periodic[2];
 
+    const auto locate = [&](vector point, label seed) -> label
+    {
+        if (wrap)
+        {
+            for (direction d = 0; d < 3; ++d)
+            {
+                if (!periodic[d]) continue;
+                const scalar length = domain.max()[d] - domain.min()[d];
+                if (point[d] > domain.max()[d]) point[d] -= length;
+                else if (point[d] < domain.min()[d]) point[d] += length;
+            }
+        }
+        return local.contains(point) ? findCellWithFallback(point, seed) : -1;
+    };
+
     // The DEM exchange supplies the same ordered particle array on every rank.
     // Keep slot zero for the centre. Resolve coincident processor-face hits
     // deterministically, and identify clouds needing inter-rank searches.
@@ -285,49 +308,55 @@ void CGVoidFraction::mapCloud
         const label seed = ids[0];
         if (owner) particleV[p][0] = volume;
 
-        // A full-radius hit on another rank must beat a local wall retry.
-        // Pack (inward half-radius steps, rank) into a lexicographic key.
-        // Each rank searches only up to its first local hit per marker.
         const bool canHit = owner || wrap || local.overlaps(centre, sqr(4*radius));
-        if (!canHit && nearby[p] == 1) continue;
+        const bool distributed = nearby[p] > 1;
+        if (!canHit && !distributed) continue;
+
+        // First resolve the original positions. A miss on this rank often
+        // belongs to a neighbour and needs no wall correction.
         key = labelMax;
         if (canHit)
         {
-            for (label i = 0; i < numberOfMarkerPoints; ++i)
+            forAll(key, i)
             {
-                vector offset = radius*offsets[i];
-                for (label layer = shell[i]; layer >= 0; --layer)
-                {
-                    label cell = seed;
-                    if (layer > 0)
-                    {
-                        vector point = centre + offset;
-                        if (wrap)
-                        {
-                            for (direction d = 0; d < 3; ++d)
-                            {
-                                if (!periodic[d]) continue;
-                                const scalar length = domain.max()[d] - domain.min()[d];
-                                if (point[d] > domain.max()[d]) point[d] -= length;
-                                else if (point[d] < domain.min()[d]) point[d] += length;
-                            }
-                        }
-                        cell = local.contains(point) ? findCellWithFallback(point, seed) : -1;
-                    }
-                    if (cell >= 0)
-                    {
-                        cells[i] = cell;
-                        key[i] = (shell[i] - layer)*ranks + rank;
-                        break;
-                    }
-                    if (layer > 0) offset *= scalar(layer - 1)/layer;
-                }
+                cells[i] = i == 0 ? seed : locate(centre + radius*offsets[i], seed);
+                if (cells[i] >= 0) key[i] = rank;
             }
         }
-        if (nearby[p] > 1)
+        if (distributed)
         {
             Pstream::listCombineGather(key, minEqOp<label>());
             Pstream::listCombineScatter(key);
+        }
+
+        // All ranks now agree on the missing markers. Choose the fewest
+        // inward half-radius steps, breaking ties by rank as in the first pass.
+        if (findIndex(key, labelMax) >= 0)
+        {
+            if (canHit)
+            {
+                forAll(key, i)
+                {
+                    if (key[i] != labelMax) continue;
+                    vector offset = radius*offsets[i];
+                    for (label layer = shell[i]; layer > 0; --layer)
+                    {
+                        offset *= scalar(layer - 1)/layer;
+                        const label cell = layer == 1 ? seed : locate(centre + offset, seed);
+                        if (cell >= 0)
+                        {
+                            cells[i] = cell;
+                            key[i] = (shell[i] - layer + 1)*ranks + rank;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (distributed)
+            {
+                Pstream::listCombineGather(key, minEqOp<label>());
+                Pstream::listCombineScatter(key);
+            }
         }
 
         bool shared = false;
@@ -378,7 +407,7 @@ void CGVoidFraction::setvoidFraction(double** const& mask,double**& voidfraction
     voidfractionNext_ == dimensionedScalar("one", voidfractionNext_.dimensions(), 1.);//0826
 	//for(int aa=0; aa< 1000; aa++)
 	//{Info << " aa=" << aa << endl; Info << " voidfractionNext_=" << voidfractionNext_[aa] << endl; }
-	
+
     vector position(0.,0.,0.);
     label cellID = -1;
     scalar radius(-1.);
@@ -414,12 +443,27 @@ void CGVoidFraction::setvoidFraction(double** const& mask,double**& voidfraction
         ++layer;
     }
 
-if (TopologyAccel_)
-{
-	for(int index=0; index< particleCloud_.numberOfParticles(); index++)
+    if (unstructured_)
     {
+        mapCloud(offsets, shell, weights, particleWeights, particleVolumes, particleV);
+    }
+    else
+    {
+        // Both original modes use the same weighting and boundary treatment.
+        const auto findLegacyCell = [&](vector& point) -> label
+        {
+            if (!TopologyAccel_)
+                return particleCloud_.locateM().findSingleCell(point, cellID);
+            return calculateLocalGridID
+            (
+                point, globalBb, meshx_, meshy_, meshz_, decx_, decy_, decz_
+            );
+        };
 
-        if(!checkParticleType(index)) continue; //skip this particle if not correct type
+        for (label index = 0; index < particleCloud_.numberOfParticles(); ++index)
+        {
+
+            if (!checkParticleType(index)) continue;
 
         //if(mask[index][0])
         //{
@@ -597,13 +641,7 @@ forAll(boundaryMesh, patchi)
 				
 					    else if (i >= 217 && i <= 312)
 						{ wl=0.130856838989584/96*exp(-distance*distance/(8*ds*ds)); layerR = 4 ;}
-	//if (TopologyAccel_)			
-    label partCellId = calculateLocalGridID(subPosition, globalBb, meshx_, meshy_, meshz_, decx_, decy_, decz_); 
-    //else
-	//{label partCellId = particleCloud_.locateM().findSingleCell(subPosition,cellID); }	
-	//label partCellId = particleCloud_.locateM().findSingleCell(subPosition,cellID);
-	//label partCellIdtrue = particleCloud_.locateM().findSingleCell(subPosition,cellID);
-    //Pout << "partCellId true =" << partCellIdtrue << " ----partCellId TST = " << partCellId <<  endl;
+                    label partCellId = findLegacyCell(subPosition);
      if (verbose_ && index==0)  	 
 		 {
 				label partCellIdtrue = particleCloud_.locateM().findSingleCell(subPosition,cellID);
@@ -663,13 +701,8 @@ forAll(boundaryMesh, patchi)
                     offset[ivsp] = offset[ivsp]*(layerR-0.5)/(layerR);// layerR must not be 0
 	            }	
 	            layerR=layerR-0.5;
-	            subPosition = particleCloud_.position(index) + offset;	
-	            //partCellId = particleCloud_.locateM().findSingleCell(subPosition,cellID);
-				//partCellId = calculateLocalGridID(subPosition, globalBb, meshx_, meshy_, meshz_, decx_, decy_, decz_);
-    			//if (TopologyAccel_)			
-   			    partCellId = calculateLocalGridID(subPosition, globalBb, meshx_, meshy_, meshz_, decx_, decy_, decz_); 
-   			    //else
-				//{partCellId = particleCloud_.locateM().findSingleCell(subPosition,cellID); }	
+	            subPosition = particleCloud_.position(index) + offset;
+                partCellId = findLegacyCell(subPosition);
             }
 			
 			if (partCellId >= 0) //////// move the virtual point into computational domain
@@ -796,13 +829,8 @@ if (cellID < 0)
 				
 					    else if (i >= 217 && i <= 312)
 						{ wl=0.130856838989584/96*exp(-distance*distance/(8*ds*ds)); layerR = 4 ;}
-                    //label partCellId = particleCloud_.locateM().findSingleCell(subPosition,cellID);
-                    //label partCellId = calculateLocalGridID(subPosition, globalBb, meshx_, meshy_, meshz_, decx_, decy_, decz_);
-				//if (TopologyAccel_)			
-   			    label partCellId = calculateLocalGridID(subPosition, globalBb, meshx_, meshy_, meshz_, decx_, decy_, decz_); 
-   			    //else
-				//{label partCellId = particleCloud_.locateM().findSingleCell(subPosition,cellID); }
-	  if (partCellId >= 0)///////////////非主处理器上的卫星点
+        label partCellId = findLegacyCell(subPosition);
+        if (partCellId >= 0) // Marker on a remote rank
 	  {
         scalar partCellVol = particleCloud_.mesh().V()[partCellId];
         scalar particleVolume = volume*wl;
@@ -832,12 +860,8 @@ if (cellID < 0)
 				   Pout << "sum=" << sum << endl;
 				}
 
-    }//// end loop all particles
-}//// end TopologyAccel_
-else
-{
-    mapCloud(offsets, shell, weights, particleWeights, particleVolumes, particleV);
-}
+        } // end loop over particles
+    }
 
     voidfractionNext_.correctBoundaryConditions();
 	//for(int aa=0; aa< 1000; aa++)
