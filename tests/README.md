@@ -54,5 +54,7 @@ python3 tests/check_split_drag.py axial/CFD/case.foam transverse/CFD/case.foam \
 
 In this control the cell drag magnitude is `Ksl * |Us| * cell volume`.
 The check compares it across partitions and compares the fraction of total
-drag in each cell with the fraction of solid volume there. This isolates the
-transfer from changes introduced by the fluid solve.
+drag in each cell with the fraction of solid volume there. It also checks
+that every occupied cell has the same `Us` for this single sphere. An
+incorrectly weighted velocity can pass the drag check alone because
+`implicitCouple` divides by the local slip speed when computing `Ksl`.

@@ -142,6 +142,8 @@ void denseCG::setVectorAverage
     label cellI;
     vector valueVec;
     scalar weightP;
+    const bool unstructured =
+        CGVoidFraction::unstructuredModel(particleCloud_.voidFractionM()) != nullptr;
 
     //====================
     // debug
@@ -206,10 +208,11 @@ void denseCG::setVectorAverage
                 for(int i=0;i<3;i++) valueVec[i] = value[index][i];
                 weightP = weight[index][subCell];
 
-                // first entry in this cell
+                // A weighted mean starts at the first particle's velocity.
+                // The running update below applies its weight on the next entry.
                 if(weightField[cellI] == 0)
                 {
-                    field[cellI] = valueVec*weightP;
+                    field[cellI] = unstructured ? valueVec : valueVec*weightP;
                     weightField[cellI] = weightP;
                 }
                 else

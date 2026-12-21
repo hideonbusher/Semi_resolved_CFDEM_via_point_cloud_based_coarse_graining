@@ -51,7 +51,19 @@ def fields(path):
         force = vol*data["Ksl"]*np.linalg.norm(data["Us"], axis=1)
         if (force < 0).any() or force.sum() <= 0 or (solid < 0).any() or solid.sum() <= 0:
             raise ValueError("invalid force or solid volume")
-        yield float(time), vol, solid, force
+        # A single particle has the same mean velocity in every occupied cell.
+        # Checking drag alone can miss a weight applied twice, since Ksl
+        # contains the inverse of the local slip speed.
+        occupied = solid > 0
+        if not occupied.any():
+            raise ValueError(f"no occupied cells at {time}")
+        us = data["Us"][occupied]
+        mean = np.average(us, axis=0, weights=solid[occupied])
+        speed = np.linalg.norm(mean)
+        if speed == 0:
+            raise ValueError(f"expected a moving sphere at {time}")
+        spread = np.linalg.norm(us - mean, axis=1).max() / speed
+        yield float(time), vol, solid, force, float(spread)
 
 
 def main():
@@ -72,8 +84,8 @@ def main():
     rows = []
     failed = False
     for left, right in zip(fields(args.reference), fields(args.split), strict=True):
-        t, vol, solid, force = left
-        t2, vol2, solid2, force2 = right
+        t, vol, solid, force, spread = left
+        t2, vol2, solid2, force2, spread2 = right
         if t != t2 or not np.array_equal(vol, vol2):
             raise ValueError("mismatched times or cell volumes")
         # The fraction of drag that would need to be moved between cells
@@ -84,7 +96,10 @@ def main():
         drag_error = float(np.abs(force-force2).sum()/force.sum())
         rows.append(dict(time_s=t, drag_magnitude_N=[float(force.sum()), float(force2.sum())],
                          fraction_misallocated=mismatch, max_volume_rel_error=float(volume_error),
+                         max_relative_Us_spread=max(spread, spread2),
                          partition_relative_L1_drag=drag_error))
+        if max(spread, spread2) > args.rtol:
+            raise SystemExit(f"FAIL: Us varies across cells for a single sphere at t={t:g} s")
         failed |= max(volume_error, drag_error, *mismatch) > args.rtol
     print(json.dumps(rows, indent=2, allow_nan=False))
     if not rows or not math.isclose(rows[-1]["time_s"], args.end_time):

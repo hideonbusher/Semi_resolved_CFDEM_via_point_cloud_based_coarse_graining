@@ -48,8 +48,14 @@ automatically. Both switches belong in `CGProps`.
 With `unstructured true`, a failed neighbour search is retried without a
 starting cell so the engine can use its search tree. A marker moves towards
 the particle centre in half-radius steps only if no rank can locate it at
-its original position.
-It retains its original weight. When the cloud spans a processor patch, all
+its original position. It retains its original weight.
+
+In this mode, `denseCG` starts the cell's mean particle velocity with the
+first particle's velocity and stores its weight separately. For a single
+sphere, all occupied cells therefore have the same particle velocity even
+when their shares of the particle volume differ.
+
+When the cloud spans a processor patch, all
 supporting ranks contribute to interpolation and receive their share of the
 fluid reaction. Only the centre owner returns nonzero drag to DEM.
 
