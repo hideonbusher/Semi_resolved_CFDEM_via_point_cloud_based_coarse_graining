@@ -33,7 +33,7 @@ Description
 
 #include "denseCG.H"
 #include "addToRunTimeSelectionTable.H"
-#include "voidFractionModel.H"
+#include "CGVoidFraction.H"
 
 //#include "mpi.h"
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
@@ -86,6 +86,8 @@ void denseCG::setScalarAverage
 ) const
 {
     label cellI;
+    const bool unstructured =
+        CGVoidFraction::unstructuredModel(particleCloud_.voidFractionM()) != nullptr;
     scalar valueScal;
     scalar weightP;
 
@@ -104,7 +106,8 @@ void denseCG::setScalarAverage
             if (cellI >= 0)
             {
                 valueScal = value[index][0];
-                weightP = weight[index][0];
+                // A remote cloud has no centre weight in slot zero.
+                weightP = weight[index][unstructured ? subCell : 0];
 
                 // first entry in this cell
                 if(weightField[cellI] == 0)
@@ -139,6 +142,8 @@ void denseCG::setVectorAverage
     label cellI;
     vector valueVec;
     scalar weightP;
+    const bool unstructured =
+        CGVoidFraction::unstructuredModel(particleCloud_.voidFractionM()) != nullptr;
 
     //====================
     // debug
@@ -203,10 +208,11 @@ void denseCG::setVectorAverage
                 for(int i=0;i<3;i++) valueVec[i] = value[index][i];
                 weightP = weight[index][subCell];
 
-                // first entry in this cell
+                // A weighted mean starts at the first particle's velocity.
+                // The running update below applies its weight on the next entry.
                 if(weightField[cellI] == 0)
                 {
-                    field[cellI] = valueVec*weightP;
+                    field[cellI] = unstructured ? valueVec : valueVec*weightP;
                     weightField[cellI] = weightP;
                 }
                 else

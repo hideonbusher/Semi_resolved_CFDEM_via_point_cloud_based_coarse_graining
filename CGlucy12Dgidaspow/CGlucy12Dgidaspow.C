@@ -33,6 +33,7 @@ Description
 
 #include "CGlucy12Dgidaspow.H"
 #include "addToRunTimeSelectionTable.H"
+#include "CGDragExchange.H"
 //#include "averagingModel.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
@@ -103,7 +104,10 @@ CGlucy12Dgidaspow::CGlucy12Dgidaspow
 
     // read those switches defined above, if provided in dict
     for (int iFSub=0;iFSub<nrForceSubModels();iFSub++)
+    {
         forceSubM(iFSub).readSwitches();
+        CGDragExchange::setupCommunication(forceSubM(iFSub), 0);
+    }
 
     particleCloud_.checkCG(true);
 
@@ -153,225 +157,118 @@ void CGlucy12Dgidaspow::setForce() const
     scalar localPhiP(0);
     scalar CdMagUrLag(0);       //Cd of the very particle
     scalar betaP(0);             //momentum exchange of the very particle
-    scalar Cd(0);
-
+    scalar voidfractionn(0);
     vector dragExplicit(0,0,0);
     scalar dragCoefficient(0);
-	
-	//roucgpp_ = 0.;             //add by lyx初始化cg密度场
-    //voidfractioncgpp_ = 1.;   //add by lyx 初始化cg空隙场
-	//Jparticlecgpp_ = Foam::vector(0, 0, 0);     //add by lyx初始化cg动量场    注意定义形式
-	//Uparticlecgpp_ = Foam::vector(0, 0, 0);    //add by lyx初始化cg速度场     注意定义形式
-	//Urelate_ = Foam::vector(0, 0, 0);         //add by lyx初始化cg相对速度场  注意定义形式
-	
 
-	scalar volume(0.);//add by lyx
-	scalar radius(-1.);//add by lyx
-	scalar voidfractionn(0);//origin new voidfraction
-	vector Ufluidd(0,0,0);//origin new Ufluid
-	vector Urr(0,0,0);//origin new Ufluid
-	vector Upartt(0,0,0);
-	vector calcufluid(0,0,0);//origin new Ufluid
-	label i;//origin new index for cell
-
-	label storesubcellkernal;
-
-	scalar distance(0.);//new origin value
-    scalar coefficient(0.);////new origin value
-    scalar SumVol(0.);////new origin value
-	scalar sumUCoefficient(0.);
-//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
     #include "resetVoidfractionInterpolator.H"
     #include "resetUInterpolator.H"
     #include "setupProbeModel.H"
-///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-
-///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-//////////////////////////////////////////////1遍历颗粒构造新的孔隙场voidfractioncgpp_////////////////////////////////////////////////////////////////////////////
-//int np = particleCloud_.numberOfParticles();
-//vector cellsperparticle_[np]; //define
-
-//int storesubcell_[np][225];
-//memset(storesubcell_, 0, sizeof(storesubcell_));
-//int hang = 181;
-//std::vector<std::vector<int>> storesubcell_(np, std::vector<int>(hang, 0.0));
-//int text[np];
-//int textt[np];
-
-//int norepeat_[np][30];
-//memset(norepeat_, 0, sizeof(norepeat_));
-
-
-
-
-
-///////////////////////////////////////////////////////////遍历颗粒计算力////////////////////////////////////////////////////////////////////////////
-    for(int index = 0;index <  particleCloud_.numberOfParticles(); ++index)
+    CGDragExchange exchange
+    (
+        particleCloud_, *this, U_, voidfraction_, CGDragExchange::cellDistance12D
+    );
+    for (label index = 0; index < particleCloud_.numberOfParticles(); ++index)
     {
+        cellI = particleCloud_.cellIDs()[index][0];
+        drag = dragExplicit = Ufluid = vector::zero;
+        dragCoefficient = 0;
 
-			radius = particleCloud_.radius(index);//add by lyx 
-			volume = Vp(index,radius);//add by lyx
-			position = particleCloud_.position(index);
-			Us = particleCloud_.velocity(index);//提取颗粒速度信息
+        // Only the centre owner evaluates the drag and returns it to DEM.
+        if (cellI >= 0)
+        {
+            Us = particleCloud_.velocity(index);
+            ds = 2*particleCloud_.radius(index);
+            dParcel = ds;
+            forceSubM(0).scaleDia(ds, index);
+            rho = rhoField[cellI];
+            nuf = nufField[cellI];
+            position = particleCloud_.position(index);
+            voidfraction = voidfractionInterpolator_().interpolate(position, cellI);
+            vector interpolatedU;
+            exchange.interpolate(index, interpolatedU, voidfractionn, ds);
+            Ur = interpolatedU - Us;
+            // Legacy coupling uses the interpolated velocity only for slip.
+            if (exchange.unstructured()) Ufluid = interpolatedU;
+            if (voidfractionn < 0.05) voidfractionn = 0.05;
+            if (voidfractionn > 1) voidfractionn = 1;
 
-			ds = 2*particleCloud_.radius(index);
-            cellI = particleCloud_.cellIDs()[index][0];
-            drag = vector(0,0,0);
-            dragExplicit = vector(0,0,0);
-            betaP = 0;
-            Vs = 0;
-			calcufluid =vector(0,0,0);
-			voidfraction=0;
-			voidfractionn=0;//add by lyx
-			distance=0;//add by lyx
-            dragCoefficient = 0;
-            sumUCoefficient = 0; //////!!!!!!!!!!!!!!!!!!!!!!!!!!!归零否则有些量会累加
-			SumVol = 0; //////!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!归零否则有些量会累加
-			coefficient= 0;
-			Ufluidd =vector(0,0,0);
-			Ufluid =vector(0,0,0);
-			//Ufluid = U_[cellI];
-			Upartt =vector(0,0,0);
-            if (cellI > -1) // particle Found
+            //Update any scalar or vector quantity
+            for (int iFSub=0;iFSub<nrForceSubModels();iFSub++)
+                  forceSubM(iFSub).update(  index,
+                                            cellI,
+                                            ds,
+                                            Ufluid,
+                                            Us,
+                                            nuf,
+                                            rho,
+                                            forceSubM(0).verbose()
+                                         );
+
+            Vs = ds*ds*ds*M_PI/6;
+            magUr = mag(Ur);
+            Rep=0.0;
+            localPhiP = 1.0f-voidfractionn+SMALL;
+
+            // calc particle's drag coefficient (i.e., Force per unit slip velocity and per m³ PARTICLE)
+            if(voidfractionn > switchingVoidfraction_) //dilute
             {
-////////////////////////////////////////////////////////////////cal Ufluidd voidfractionn/////////////////////////////////////////////////////////
-                Us = particleCloud_.velocity(index);
-                ds = 2*particleCloud_.radius(index);
-                dParcel = ds;
-                forceSubM(0).scaleDia(ds,index); //caution: this fct will scale ds!
-                rho = rhoField[cellI];
-                nuf = nufField[cellI];		
-				radius = particleCloud_.radius(index);//add by lyx 
-				position = particleCloud_.position(index);
-				voidfraction = voidfractionInterpolator_().interpolate(position,cellI);//debug			
-////////////////////////////////////kernal1new////////////////////////////////////////////////////////////
-                for (int lyx = 0; lyx < particleCloud_.cellsPerParticle()[index][0]; lyx++) //kernalcell是颗粒CG域占据的网格次序，storesubcellkernal才是实际的网格id
-				{
-				storesubcellkernal = particleCloud_.cellIDs()[index][lyx];
-				distance=mag(particleCloud_.mesh().C()[storesubcellkernal]-particleCloud_.position(index));				
-					{        
-					         coefficient=exp(-distance*distance/(8*ds*ds));	//change 4.14
-							 Ufluidd=Ufluidd+coefficient*U_[storesubcellkernal]*voidfraction_[storesubcellkernal];
-							 sumUCoefficient=sumUCoefficient+coefficient*voidfraction_[storesubcellkernal];							 
+                Rep=ds*voidfractionn*magUr/(nuf+SMALL);
+                CdMagUrLag = (24.0*nuf/(ds*voidfractionn)) //1/magUr missing here, but compensated in expression for betaP!
+                             *(scalar(1.0)+0.15*Foam::pow(Rep, 0.687));
 
-							 voidfractionn=voidfractionn+coefficient*voidfraction_[storesubcellkernal]*particleCloud_.mesh().V()[storesubcellkernal];
-                             SumVol=SumVol+coefficient*particleCloud_.mesh().V()[storesubcellkernal];							 
-					}
-				}
-				Ufluidd=(Ufluidd)/(sumUCoefficient);
-				Urr=(Ufluidd)-(Us);
-				voidfractionn=(voidfractionn)/(SumVol);// final version 双网格法
-////////////////////////////////////kernal1new////////////////////////////////////////////////////////////	
-/*//////////////////////////////////////////use particle weight new 9.19///////////////////////////////////////////////////
-			    for (int lyx = 0; lyx < particleCloud_.cellsPerParticle()[index][0]; lyx++) //kernalcell是颗粒CG域占据的网格次序，storesubcellkernal才是实际的网格id
-				{
-				storesubcellkernal = particleCloud_.cellIDs()[index][lyx];
-				Ufluidd=Ufluidd+U_[storesubcellkernal]*voidfraction_[storesubcellkernal]*particleCloud_.particleWeights()[index][lyx];
-	            voidfractionn=voidfractionn+voidfraction_[storesubcellkernal]*particleCloud_.particleWeights()[index][lyx];
-				}
-				Urr=(Ufluidd)-(Us);
-*///////////////////////////////////////////use particle weight new 9.19///////////////////////////////////////////////////
-
-				
-			
-				if (voidfractionn < 0.05) voidfractionn = 0.05;
-				if (voidfractionn > 1) voidfractionn = 1;
-////////////////////////////////////kernal///////////////////
-
-////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-
-                //Us = particleCloud_.velocity(index);
-				//Ufluid = U_[cellI];
-				//voidfraction=voidfraction_[cellI];
-				
-
-///////////////////Gidpsow///////////////////////////////////////////////////////////////////////////////////
-                //Update any scalar or vector quantity
-                for (int iFSub=0;iFSub<nrForceSubModels();iFSub++)
-                      forceSubM(iFSub).update(  index, 
-                                                cellI,
-                                                ds,
-                                                Ufluid, 
-                                                Us, 
-                                                nuf,
-                                                rho,
-                                                forceSubM(0).verbose()
-                                             );
-
-                Vs = ds*ds*ds*M_PI/6;
-                Ur = Urr;
-				//Ur = Ufluidd-Us;
-                magUr = mag(Ur);
-                Rep=0.0;
-                localPhiP = 1.0f-voidfractionn+SMALL;
-
-                // calc particle's drag coefficient (i.e., Force per unit slip velocity and per m³ PARTICLE)
-                if(voidfractionn > switchingVoidfraction_) //dilute
-                {
-                    Rep=ds*voidfractionn*magUr/(nuf+SMALL);
-                    CdMagUrLag = (24.0*nuf/(ds*voidfractionn)) //1/magUr missing here, but compensated in expression for betaP!
-                                 *(scalar(1.0)+0.15*Foam::pow(Rep, 0.687));
-
-                    betaP = 0.75*(                                  //this is betaP = beta / localPhiP!
-                                            rho*voidfractionn*CdMagUrLag
-                                          /
-                                            (ds*Foam::pow(voidfractionn,2.65))
-                                          );
-                }
-                else  //dense
-                {
-                    betaP = (150 * localPhiP*nuf*rho)          //this is betaP = beta / localPhiP!
-                             /  (voidfractionn*ds*phi_*ds*phi_)
-                            +
-                              (1.75 * magUr * rho)
-                             /((ds*phi_));
-                }
-
-                // calc particle's drag
-                dragCoefficient = Vs*betaP;
-                if (modelType_=="B")
-                    dragCoefficient /= voidfractionn;
-
-                forceSubM(0).scaleCoeff(dragCoefficient,dParcel,index);
-                drag = dragCoefficient * Ur;
-
-                // explicitCorr
-                for (int iFSub=0;iFSub<nrForceSubModels();iFSub++)
-                    forceSubM(iFSub).explicitCorr( drag, 
-                                                   dragExplicit,
-                                                   dragCoefficient,
-                                                   Ufluid, U_[cellI], Us, UsField_[cellI],
-                                                   forceSubM(iFSub).verbose()
-                                                 );
-/////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-                   /* if(forceSubM(0).verbose() && (index >=6000 && index <6003 || index >=700 && index <703))
-                {
-					//Pout << "cellI = " << cellI << endl;
-                    //Pout << "index = " << index << endl;
-					//Pout << "text[index] = " << text[index] << endl;
-                }  */
-
-                //Set value fields and write the probe
-                if(probeIt_)
-                {
-                    #include "setupProbeModelfields.H"
-                    // Note: for other than ext one could use vValues.append(x)
-                    // instead of setSize
-                    vValues.setSize(vValues.size()+1, drag);           //first entry must the be the force
-                    vValues.setSize(vValues.size()+1, Ur);
-                    sValues.setSize(sValues.size()+1, Rep); 
-                    sValues.setSize(sValues.size()+1, betaP);
-                    sValues.setSize(sValues.size()+1, voidfraction);
-                    particleCloud_.probeM().writeProbe(index, sValues, vValues);
-                }
+                betaP = 0.75*(                                  //this is betaP = beta / localPhiP!
+                                        rho*voidfractionn*CdMagUrLag
+                                      /
+                                        (ds*Foam::pow(voidfractionn,2.65))
+                                      );
+            }
+            else  //dense
+            {
+                betaP = (150 * localPhiP*nuf*rho)          //this is betaP = beta / localPhiP!
+                         /  (voidfractionn*ds*phi_*ds*phi_)
+                        +
+                          (1.75 * magUr * rho)
+                         /((ds*phi_));
             }
 
-            // write particle based data to global array
-            forceSubM(0).partToArray(index,drag,dragExplicit,Ufluid,dragCoefficient);
+            // calc particle's drag
+            dragCoefficient = Vs*betaP;
+            if (modelType_=="B")
+                dragCoefficient /= voidfractionn;
 
-        //}// end if mask
-    }// end loop particles
+            CGDragExchange::scaleCoeff(forceSubM(0), dragCoefficient, dParcel, Rep, index);
+            drag = dragCoefficient * Ur;
+
+            // explicitCorr
+            for (int iFSub=0;iFSub<nrForceSubModels();iFSub++)
+                forceSubM(iFSub).explicitCorr( drag,
+                                               dragExplicit,
+                                               dragCoefficient,
+                                               Ufluid, U_[cellI], Us, UsField_[cellI],
+                                               forceSubM(iFSub).verbose()
+                                             );
+
+            //Set value fields and write the probe
+            if(probeIt_)
+            {
+                #include "setupProbeModelfields.H"
+                // Note: for other than ext one could use vValues.append(x)
+                // instead of setSize
+                vValues.setSize(vValues.size()+1, drag);           //first entry must the be the force
+                vValues.setSize(vValues.size()+1, Ur);
+                sValues.setSize(sValues.size()+1, Rep);
+                sValues.setSize(sValues.size()+1, betaP);
+                sValues.setSize(sValues.size()+1, voidfraction);
+                particleCloud_.probeM().writeProbe(index, sValues, vValues);
+            }
+        }
+
+        // write particle based data to global array
+        forceSubM(0).partToArray(index,drag,dragExplicit,Ufluid,dragCoefficient);
+    }
+    exchange.distributeCFDForces();
 }
 
 
